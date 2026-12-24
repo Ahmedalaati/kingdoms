@@ -25,6 +25,16 @@ h1{text-align:center;color:#f5b301;margin-top:8vh}
 .row{display:flex;gap:6px}
 #toast{position:fixed;bottom:16px;left:16px;right:16px;background:#f5b301;color:#201600;border-radius:12px;padding:12px;text-align:center;font-weight:700;z-index:3}
 ol{padding-right:24px;background:#1f2a40;border-radius:14px;padding-block:8px;line-height:1.9}
+#mapbox{overflow:auto;max-height:52vh;border-radius:14px;background:#0b3a5c;padding:6px;direction:ltr}
+#map{grid-template-columns:repeat(14,42px);width:max-content}
+#map button{width:42px;font-size:12px;line-height:1.15;white-space:pre}
+#map .water{background:#14598a;cursor:default}
+#map .ally{border-color:#4be39a;border-style:dashed}
+#map .boom{animation:boom .6s}
+@keyframes boom{40%{transform:scale(1.5) rotate(12deg);background:#ff5a36}}
+.shake{animation:shake .4s}
+@keyframes shake{25%{transform:translateX(-7px)}75%{transform:translateX(7px)}}
+.row button{font-size:14px;padding:10px 4px}
 </style>
 </head>
 <body>
@@ -47,14 +57,21 @@ ol{padding-right:24px;background:#1f2a40;border-radius:14px;padding-block:8px;li
     <div>🗺️ أراضي<b id="lands"></b></div>
     <div>⏱️ بالدقيقة<b id="rate"></b></div>
   </div>
-  <div id="map"></div>
+  <p class="center" id="info"></p>
+  <div id="mapbox"><div id="map"></div></div>
   <div id="panel"></div>
   <div class="row">
     <button id="bMine"></button><button id="bBarr"></button><button id="bForge"></button>
   </div>
-  <div class="row"><button class="gold" id="train"></button><button id="ad">🎬 إعلان = ذهب</button></div>
+  <div class="row"><button class="gold" id="tInf"></button><button class="gold" id="tArc"></button><button class="gold" id="tCav"></button></div>
+  <p class="center">🛡️ المشاة تغلب الفرسان · 🐎 الفرسان تغلب الرماة · 🏹 الرماة تغلب المشاة</p>
+  <button id="ad">🎬 إعلان = ذهب</button>
+  <div class="row"><input id="allyName" maxlength="16" placeholder="اسم التحالف"><button id="join">انضم / غادر</button></div>
   <b>🏆 المتصدرون</b>
   <ol id="board"></ol>
+  <b>🤝 التحالفات</b>
+  <ol id="allies"></ol>
+  <button id="mute"></button>
   <button id="logout">تسجيل خروج</button>
 </section>
 </main>
@@ -76,18 +93,51 @@ firebase.initializeApp({
 });
 const auth=firebase.auth(),db=firebase.firestore();
 const COLORS=['#e5484d','#3b82f6','#a855f7','#ec4899','#f97316','#14b8a6','#84cc16','#eab308'];
-let uid,me,tiles={},sel=null,unsub=[],newName='',busy=false,loaded=false;
+const W=14,N=W*W,HOUR=3600000,WEEK=168*HOUR,EPOCH=-3*HOUR; // الموسم يبدأ الخميس 00:00 بغداد
+const seasonNow=()=>Math.floor((Date.now()-EPOCH)/WEEK),SEASON=seasonNow();
+const UNITS={inf:{i:'🛡️',n:'مشاة',cost:5,beats:'cav'},arc:{i:'🏹',n:'رماة',cost:7,beats:'inf'},cav:{i:'🐎',n:'فرسان',cost:10,beats:'arc'}};
+const KEYS=Object.keys(UNITS);
+const LAND={plain:{i:'',n:'سهل',def:1,gold:2,troops:8,bg:'#3d6b45'},forest:{i:'🌲',n:'غابة',def:1.2,gold:3,troops:10,bg:'#24503a'},
+  mount:{i:'⛰️',n:'جبل',def:1.4,gold:3,troops:12,bg:'#5d5a55'},city:{i:'🏙️',n:'مدينة',def:1.2,gold:10,troops:25,bg:'#8a6d3b'},
+  crown:{i:'👑',n:'العاصمة',def:1.3,gold:15,troops:40,bg:'#7a5c12'},water:{i:'🌊',n:'بحر',def:1,gold:0,troops:0}};
+// التضاريس تتغير كل موسم وتظهر متطابقة عند كل اللاعبين
+function land(i){
+  const r=Math.floor(i/W),c=i%W;
+  if(r>=6&&r<=7&&c>=6&&c<=7)return'crown';
+  let h=Math.imul(i+1,2654435761)^Math.imul(SEASON,40503);h=Math.imul(h^(h>>>15),2246822519);h=(h^(h>>>13))>>>0;
+  const v=h%100;return v<12?'water':v<22?'mount':v<34?'forest':v<41?'city':'plain';
+}
+let uid,me,tiles={},sel=null,unsub=[],newName='',busy=false,loaded=false,scrolled=false,mute=false;
+try{mute=localStorage.getItem('hk_mute')==='1'}catch(e){}
 
-const center=i=>{const r=Math.floor(i/10),c=i%10;return r>=4&&r<=5&&c>=4&&c<=5};
-const tile=i=>tiles[i]||{owner:null,troops:center(i)?40:8};
+const total=o=>KEYS.reduce((s,k)=>s+(o[k]||0),0);
+const tile=i=>tiles[i]||{owner:null,ally:'',shield:0,inf:LAND[land(i)].troops,arc:0,cav:0};
 const myLands=()=>Object.keys(tiles).filter(i=>tiles[i].owner===uid).map(Number);
-const rate=()=>10+me.mine*8+myLands().reduce((s,i)=>s+(center(i)?10:2),0);
+const rate=()=>10+me.mine*8+myLands().reduce((s,i)=>s+LAND[land(i)].gold,0);
 const cap=p=>100+p.barracks*60;
 const power=p=>1+(p.forge-1)*.15;
 const cost=(k,p)=>({mine:80,barracks:100,forge:150}[k]*p[k]*p[k]);
+const isAlly=(p,t)=>!!p.ally&&t.ally===p.ally&&t.owner!==uid;
+const shielded=t=>t.owner&&t.owner!==uid&&t.shield>Date.now();
+// المجاورة، وعبر خانة بحر واحدة بالسفن
 function near(i){
-  const r=Math.floor(i/10),c=i%10;
-  return[[r-1,c],[r+1,c],[r,c-1],[r,c+1]].filter(([a,b])=>a>=0&&a<10&&b>=0&&b<10).map(([a,b])=>a*10+b);
+  const r=Math.floor(i/W),c=i%W,out=[];
+  [[-1,0],[1,0],[0,-1],[0,1]].forEach(([dr,dc])=>{
+    for(let k=1;k<=2;k++){
+      const a=r+dr*k,b=c+dc*k;if(a<0||a>=W||b<0||b>=W)return;
+      const j=a*W+b;if(land(j)!=='water'){out.push(j);return}
+    }
+  });
+  return out;
+}
+function battle(sent,t,forge,def){
+  const at=total(sent),dt=total(t);
+  const A=KEYS.reduce((s,k)=>s+sent[k]*(1+.5*(t[UNITS[k].beats]||0)/(dt||1)),0)*forge;
+  const D=KEYS.reduce((s,k)=>s+(t[k]||0)*(1+.5*sent[UNITS[k].beats]/(at||1)),0)*def;
+  const win=A>=D,keep=win?1-D/A:1-A/D,from=win?sent:t,left={};
+  KEYS.forEach(k=>left[k]=Math.floor((from[k]||0)*keep));
+  if(!total(left))left[KEYS.reduce((a,b)=>(from[b]||0)>(from[a]||0)?b:a)]=1;
+  return{win,left};
 }
 // الذهب المتراكم منذ آخر تحصيل، بحد أقصى 8 ساعات
 function settle(p){
@@ -95,10 +145,24 @@ function settle(p){
   if(g>0){p.gold+=g;p.last=now}
   return p;
 }
+let ac;
+function sound(f,type){
+  if(mute)return;
+  try{ac=ac||new AudioContext();ac.resume();f.forEach((x,i)=>{
+    const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+i*.09;
+    o.type=type||'sine';o.frequency.value=x;g.gain.setValueAtTime(.12,t);g.gain.exponentialRampToValueAtTime(.001,t+.16);
+    o.connect(g).connect(ac.destination);o.start(t);o.stop(t+.17)})}catch(e){}
+}
+function effect(i,win){
+  const b=$('map').children[i];if(b)b.classList.add('boom');
+  sound(win?[523,659,784,1047]:[200,140],win?'triangle':'square');
+  if(!win){$('game').classList.add('shake');setTimeout(()=>$('game').classList.remove('shake'),450)}
+  navigator.vibrate&&navigator.vibrate(win?60:200);
+}
 function toast(t){const e=$('toast');e.textContent=t;e.classList.remove('hide');clearTimeout(e.t);e.t=setTimeout(()=>e.classList.add('hide'),2800)}
 function fail(e){
   const c=e.code||'';
-  toast(c.includes('permission')?'قواعد Firestore لم تُنشر بعد':c.includes('operation-not-allowed')?'فعّل Email/Password في Firebase':c.includes('email-already')?'البريد مستخدم، اضغط دخول':c.includes('weak')?'كلمة المرور قصيرة':c.includes('invalid')||c.includes('wrong')||c.includes('not-found')?'تأكد من البريد وكلمة المرور':'خطأ: '+(c||e.message));
+  toast(c.includes('permission')?'العملية مرفوضة، تأكد من نشر القواعد الجديدة':c.includes('operation-not-allowed')?'فعّل Email/Password في Firebase':c.includes('email-already')?'البريد مستخدم، اضغط دخول':c.includes('weak')?'كلمة المرور قصيرة':c.includes('invalid')||c.includes('wrong')||c.includes('not-found')?'تأكد من البريد وكلمة المرور':'خطأ: '+(c||e.message));
 }
 
 $('login').onclick=()=>auth.signInWithEmailAndPassword($('email').value.trim(),$('pass').value).catch(fail);
@@ -109,67 +173,105 @@ $('signup').onclick=()=>{
 };
 $('logout').onclick=()=>auth.signOut();
 
+const fresh=old=>({name:old&&old.name||newName||'مملكة '+uid.slice(0,4),color:old?old.color:Math.floor(Math.random()*8),ally:old&&old.ally||'',
+  season:SEASON,shield:Date.now()+12*HOUR,gold:150,inf:20,arc:10,cav:5,mine:1,barracks:1,forge:1,last:Date.now()});
+const tileRef=i=>db.doc('tiles/'+SEASON+'_'+i);
+const seasonTiles=s=>db.collection('tiles').where('season','==',s);
+function ranking(list,key){
+  const s={};
+  list.forEach(t=>{const k=t[key];if(k){s[k]=s[k]||{n:key==='owner'?t.name:k,c:t.color,k:0};s[k].k++}});
+  return Object.values(s).sort((a,b)=>b.k-a.k);
+}
+
 auth.onAuthStateChanged(async u=>{
-  unsub.forEach(f=>f());unsub=[];me=null;tiles={};sel=null;loaded=false;
+  unsub.forEach(f=>f());unsub=[];me=null;tiles={};sel=null;loaded=false;scrolled=false;
   $('auth').classList.toggle('hide',!!u);$('game').classList.toggle('hide',!u);
   if(!u)return;
   uid=u.uid;
   try{
-    const ref=db.doc('players/'+uid);
-    if(!(await ref.get()).exists)await ref.set({name:newName||'مملكة '+uid.slice(0,4),color:Math.floor(Math.random()*8),gold:150,army:30,mine:1,barracks:1,forge:1,last:Date.now()});
+    const ref=db.doc('players/'+uid),snap=await ref.get(),old=snap.exists?snap.data():null;
+    if(!old||old.season!==SEASON)await ref.set(fresh(old));
+    let champ='';
+    seasonTiles(SEASON-1).get().then(q=>{const w=ranking(q.docs.map(d=>d.data()),'owner')[0];if(w){champ=w.n;draw()}}).catch(()=>{});
+    info=()=>{
+      const left=EPOCH+(SEASON+1)*WEEK-Date.now(),sh=me.shield-Date.now();
+      return`⏳ ينتهي الموسم بعد ${Math.floor(left/(24*HOUR))} يوم و${Math.floor(left/HOUR)%24} ساعة`+(sh>0?` · 🛡️ حمايتك ${Math.ceil(sh/HOUR)} ساعة`:'')+(champ?` · 🥇 بطل الموسم السابق: ${champ}`:'');
+    };
     unsub.push(ref.onSnapshot(s=>{me=s.data();draw()},fail));
-    unsub.push(db.collection('tiles').onSnapshot(s=>{
+    unsub.push(seasonTiles(SEASON).onSnapshot(s=>{
       s.docChanges().forEach(c=>{
-        const d=c.doc.data(),old=tiles[c.doc.id];
-        if(loaded&&old&&old.owner===uid&&d.owner!==uid)toast(`⚠️ ${d.name} احتل إحدى أراضيك!`);
-        tiles[c.doc.id]=d;
+        const d=c.doc.data(),i=+c.doc.id.split('_')[1],old=tiles[i];
+        tiles[i]=d;
+        if(loaded&&old&&old.owner===uid&&d.owner!==uid){toast(`⚠️ ${d.name} احتل إحدى أراضيك!`);effect(i,false)}
       });
       loaded=true;draw();
     },fail));
   }catch(e){fail(e)}
 });
+let info=()=>'';
 
 // كل عملية تتم داخل transaction حتى لا يتعارض لاعبان
 async function act(i,fn){
   if(busy)return;busy=true;
   try{
-    let note='';
+    let out={};
     await db.runTransaction(async tx=>{
       const pRef=db.doc('players/'+uid),p=settle((await tx.get(pRef)).data());
-      let tRef,t;
-      if(i!==null){tRef=db.doc('tiles/'+i);const s=await tx.get(tRef);t=s.exists?s.data():tile(i)}
-      const out=fn(p,t)||{};note=out.note;
+      let t;
+      if(i!==null){const s=await tx.get(tileRef(i));t=s.exists?s.data():tile(i)}
+      out=fn(p,t)||{};
       tx.set(pRef,p);
-      if(out.tile)tx.set(tRef,out.tile);
+      // مهاجمة لاعب تلغي الحماية عن كل أراضيك
+      if(out.unshield)myLands().forEach(j=>tx.update(tileRef(j),{shield:0}));
+      if(out.tile)tx.set(tileRef(i),out.tile);
     });
-    if(note)toast(note);
+    if(out.note)toast(out.note);
+    if(out.win!==undefined)effect(i,out.win);
   }catch(e){fail(e)}
   busy=false;
 }
-const mineTile=(p,troops)=>({owner:uid,name:p.name,color:p.color,troops});
 function attack(i,share){
   act(i,(p,t)=>{
-    const sent=Math.floor(p.army*share);
-    if(sent<1)return{note:'لا يوجد جيش، درّب جنوداً'};
-    p.army-=sent;
-    if(t.owner===uid)return{tile:mineTile(p,t.troops+sent),note:'تم تعزيز الدفاع 🛡️'};
-    const hit=sent*power(p);
-    if(hit>=t.troops)return{tile:mineTile(p,Math.max(1,Math.floor((hit-t.troops)/power(p)))),note:'🎉 احتللت الأرض!'};
-    const left=Math.max(1,t.troops-Math.floor(hit));
-    return{tile:t.owner?{...t,troops:left}:null,note:'خسرت الهجوم، أرسل جيشاً أكبر'};
+    const sent={};KEYS.forEach(k=>sent[k]=Math.floor(p[k]*share));
+    if(!total(sent))return{note:'لا يوجد جيش، درّب جنوداً'};
+    const friend=isAlly(p,t);
+    if(t.owner!==uid&&!friend&&shielded(t))return{note:'🛡️ هذا اللاعب تحت الحماية'};
+    KEYS.forEach(k=>p[k]-=sent[k]);
+    const mine=u=>({owner:uid,name:p.name,color:p.color,ally:p.ally,shield:p.shield,season:SEASON,...u});
+    if(t.owner===uid||friend){
+      const sum={};KEYS.forEach(k=>sum[k]=t[k]+sent[k]);
+      sound([440,554]);
+      return{tile:{...t,...sum},note:friend?'أرسلت دعماً لحليفك 🤝':'تم تعزيز الدفاع 🛡️'};
+    }
+    const unshield=!!t.owner;if(unshield)p.shield=0;
+    const r=battle(sent,t,power(p),LAND[land(i)].def);
+    if(r.win)return{tile:mine(r.left),unshield,win:true,note:'🎉 احتللت الأرض!'};
+    return{tile:t.owner&&total(r.left)<total(t)?{...t,...r.left}:null,unshield,win:false,note:'خسرت الهجوم، غيّر نوع الجنود أو زد العدد'};
   });
 }
 const NAMES={mine:'⛏️ المنجم',barracks:'🏰 الثكنة',forge:'🗡️ الحدادة'};
 [['bMine','mine'],['bBarr','barracks'],['bForge','forge']].forEach(([id,k])=>$(id).onclick=()=>act(null,p=>{
   const c=cost(k,p);
   if(p.gold<c)return{note:'الذهب لا يكفي'};
-  p.gold-=c;p[k]++;return{note:'تم التطوير ⬆️'};
+  p.gold-=c;p[k]++;sound([523,784]);return{note:'تم التطوير ⬆️'};
 }));
-$('train').onclick=()=>act(null,p=>{
-  const n=Math.min(10,cap(p)-p.army,Math.floor(p.gold/5));
-  if(n<1)return{note:p.army>=cap(p)?'الثكنة ممتلئة، طوّرها':'الذهب لا يكفي'};
-  p.gold-=n*5;p.army+=n;
-});
+[['tInf','inf'],['tArc','arc'],['tCav','cav']].forEach(([id,k])=>$(id).onclick=()=>act(null,p=>{
+  const n=Math.min(10,cap(p)-total(p),Math.floor(p.gold/UNITS[k].cost));
+  if(n<1)return{note:total(p)>=cap(p)?'الثكنة ممتلئة، طوّرها':'الذهب لا يكفي'};
+  p.gold-=n*UNITS[k].cost;p[k]+=n;sound([330]);
+}));
+$('join').onclick=async()=>{
+  const name=me.ally?'':$('allyName').value.trim();
+  if(!me.ally&&name.length<2)return toast('اكتب اسم التحالف');
+  try{
+    const b=db.batch();
+    b.update(db.doc('players/'+uid),{ally:name});
+    myLands().forEach(i=>b.update(tileRef(i),{ally:name}));
+    await b.commit();
+    $('allyName').value='';toast(name?'انضممت إلى '+name+' 🤝':'غادرت التحالف');
+  }catch(e){fail(e)}
+};
+$('mute').onclick=()=>{mute=!mute;try{localStorage.setItem('hk_mute',mute?'1':'0')}catch(e){}draw()};
 // إعلان تجريبي: يستبدل بإعلان AdMob عند تحويلها لتطبيق
 $('ad').onclick=()=>{
   $('ad').disabled=true;let n=5;
@@ -181,46 +283,55 @@ $('ad').onclick=()=>{
   },1000);
 };
 
+const units=o=>KEYS.map(k=>UNITS[k].i+(o[k]||0)).join(' ');
 function draw(){
   if(!me)return;
   const view=settle({...me}),lands=myLands();
-  $('gold').textContent=view.gold;$('army').textContent=me.army+'/'+cap(me);
-  $('lands').textContent=lands.length;$('rate').textContent=rate();
+  $('gold').textContent=view.gold;$('army').textContent=total(me)+'/'+cap(me);
+  $('lands').textContent=lands.length;$('rate').textContent=rate();$('info').textContent=info();
   [['bMine','mine'],['bBarr','barracks'],['bForge','forge']].forEach(([id,k])=>$(id).textContent=`${NAMES[k]} ${me[k]} · ${cost(k,me)}🪙`);
-  $('train').textContent='درّب 10 جنود (50🪙)';
-  $('map').replaceChildren(...Array.from({length:100},(_,i)=>{
-    const t=tile(i),b=document.createElement('button');
-    b.textContent=(center(i)&&!t.owner?'👑':'')||t.troops;
-    if(t.owner)b.style.background=COLORS[t.color%8];
+  [['tInf','inf'],['tArc','arc'],['tCav','cav']].forEach(([id,k])=>$(id).textContent=`${UNITS[k].i} ${me[k]} · +10 (${UNITS[k].cost*10}🪙)`);
+  $('join').textContent=me.ally?`غادر «${me.ally}»`:'انضم / أنشئ';
+  $('mute').textContent=mute?'🔇 الصوت متوقف':'🔊 الصوت يعمل';
+  $('map').replaceChildren(...Array.from({length:N},(_,i)=>{
+    const L=LAND[land(i)],t=tile(i),b=document.createElement('button');
+    if(land(i)==='water'){b.className='water';b.textContent=L.i;return b}
+    b.textContent=(shielded(t)?'🛡️':L.i)+'\n'+total(t);
+    b.style.background=t.owner?COLORS[t.color%8]:L.bg;
     if(t.owner===uid)b.classList.add('mine');
+    if(isAlly(me,t))b.classList.add('ally');
     if(sel===i)b.classList.add('sel');
     b.onclick=()=>{sel=i;draw()};
     return b;
   }));
-  panel(lands);board();
+  if(!scrolled&&loaded){scrolled=true;$('map').children[lands[0]??90].scrollIntoView({block:'center',inline:'center'});window.scrollTo(0,0)}
+  panel(lands);
+  list('board',ranking(Object.values(tiles),'owner'),x=>COLORS[x.c%8]);
+  list('allies',ranking(Object.values(tiles),'ally'),()=>'#4be39a');
 }
 function panel(lands){
   const p=$('panel'),say=t=>{const e=document.createElement('div');e.textContent=t;return e};
   if(sel===null)return p.replaceChildren(say(lands.length?'اضغط أرضاً مجاورة لأرضك لمهاجمتها':'اختر أي أرض لتبدأ مملكتك'));
-  const t=tile(sel),own=t.owner===uid;
-  const ok=own||(lands.length?near(sel).some(n=>lands.includes(n)):true);
-  const head=say(`${own?'أرضك':t.owner?'أرض '+t.name:center(sel)?'👑 أرض ملكية':'أرض حرة'} — المدافعون: ${t.troops}`);
-  if(!ok)return p.replaceChildren(head,say('بعيدة، هاجم أرضاً مجاورة لأرضك'));
+  const t=tile(sel),L=LAND[land(sel)],own=t.owner===uid,friend=isAlly(me,t);
+  const head=say(`${L.i} ${L.n} — ${own?'أرضك':friend?'حليفك '+t.name:t.owner?'أرض '+t.name:'حرة'} · دفاع ×${L.def} · ذهب +${L.gold}`),army=say('المدافعون: '+units(t));
+  if(shielded(t)&&!friend)return p.replaceChildren(head,army,say('🛡️ لاعب جديد تحت الحماية'));
+  if(!own&&lands.length&&!near(sel).some(n=>lands.includes(n)))return p.replaceChildren(head,army,say('بعيدة، هاجم أرضاً مجاورة لأرضك'));
   const row=document.createElement('div');row.className='row';
   [[.5,'نصف الجيش'],[1,'كل الجيش']].forEach(([s,l])=>{
     const b=document.createElement('button');b.className='gold';
-    b.textContent=(own?'🛡️ عزّز بـ':'⚔️ هاجم بـ')+l;b.onclick=()=>attack(sel,s);row.appendChild(b);
+    b.textContent=(own?'🛡️ عزّز بـ':friend?'🤝 ادعم بـ':'⚔️ هاجم بـ')+l;b.onclick=()=>attack(sel,s);row.appendChild(b);
   });
-  p.replaceChildren(head,row);
+  p.replaceChildren(head,army,row);
 }
-function board(){
-  const s={};
-  Object.values(tiles).forEach(t=>{if(t.owner){s[t.owner]=s[t.owner]||{n:t.name,c:t.color,k:0};s[t.owner].k++}});
-  $('board').replaceChildren(...Object.values(s).sort((a,b)=>b.k-a.k).slice(0,10).map(x=>{
-    const li=document.createElement('li');li.textContent=`${x.n} — ${x.k} أرض`;li.style.color=COLORS[x.c%8];return li;
+function list(id,rows,color){
+  $(id).replaceChildren(...rows.slice(0,10).map(x=>{
+    const li=document.createElement('li');li.textContent=`${x.n} — ${x.k} أرض`;li.style.color=color(x);return li;
   }));
 }
-setInterval(()=>{if(me){$('gold').textContent=settle({...me}).gold}},5000);
+setInterval(()=>{
+  if(seasonNow()!==SEASON)return location.reload();
+  if(me){$('gold').textContent=settle({...me}).gold;$('info').textContent=info()}
+},5000);
 </script>
 </body>
 </html>
