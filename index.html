@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>حرب الممالك</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{font-family:system-ui,Tahoma,sans-serif;background:#111827;color:#fff;min-height:100dvh;display:flex;justify-content:center;padding:8px}
+main,section{width:100%;max-width:460px;display:flex;flex-direction:column;gap:9px}
+button,input{font:inherit;border:0;border-radius:12px;padding:11px;background:#263248;color:#fff;width:100%}
+button{cursor:pointer}button:disabled{opacity:.4}
+.gold{background:#f5b301;color:#201600;font-weight:800}
+.hide{display:none!important}
+h1{text-align:center;color:#f5b301;margin-top:8vh}
+.center{text-align:center}
+.hud{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;text-align:center;font-size:12px}
+.hud div{background:#1f2a40;border-radius:10px;padding:5px}
+.hud b{display:block;font-size:17px}
+#map{display:grid;grid-template-columns:repeat(10,1fr);gap:2px;direction:ltr}
+#map button{aspect-ratio:1;padding:0;border-radius:6px;background:#2f4a38;font-size:11px;font-weight:700;border:2px solid transparent}
+#map .mine{border-color:#fff}
+#map .sel{border-color:#f5b301;box-shadow:0 0 8px #f5b301}
+#panel{background:#1f2a40;border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.row{display:flex;gap:6px}
+#toast{position:fixed;bottom:16px;left:16px;right:16px;background:#f5b301;color:#201600;border-radius:12px;padding:12px;text-align:center;font-weight:700;z-index:3}
+ol{padding-right:24px;background:#1f2a40;border-radius:14px;padding-block:8px;line-height:1.9}
+</style>
+</head>
+<body>
+<main>
+<section id="auth">
+  <h1>⚔️ حرب الممالك</h1>
+  <p class="center">ابنِ مملكتك واحتل الخريطة</p>
+  <input id="name" placeholder="اسم مملكتك (للحساب الجديد)" maxlength="16">
+  <input id="email" type="email" placeholder="البريد الإلكتروني" dir="ltr">
+  <input id="pass" type="password" placeholder="كلمة المرور (6 أحرف على الأقل)" dir="ltr">
+  <button class="gold" id="login">دخول</button>
+  <button id="signup">إنشاء حساب جديد</button>
+  <p class="center" id="msg"></p>
+</section>
+
+<section id="game" class="hide">
+  <div class="hud">
+    <div>🪙 ذهب<b id="gold"></b></div>
+    <div>⚔️ جيش<b id="army"></b></div>
+    <div>🗺️ أراضي<b id="lands"></b></div>
+    <div>⏱️ بالدقيقة<b id="rate"></b></div>
+  </div>
+  <div id="map"></div>
+  <div id="panel"></div>
+  <div class="row">
+    <button id="bMine"></button><button id="bBarr"></button><button id="bForge"></button>
+  </div>
+  <div class="row"><button class="gold" id="train"></button><button id="ad">🎬 إعلان = ذهب</button></div>
+  <b>🏆 المتصدرون</b>
+  <ol id="board"></ol>
+  <button id="logout">تسجيل خروج</button>
+</section>
+</main>
+<div id="toast" class="hide"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+if(!window.firebase){$('msg').textContent='تعذر الاتصال. تأكد من الإنترنت ثم حدّث الصفحة';throw 0}
+firebase.initializeApp({
+  apiKey:"AIzaSyBBsmil0u01ONZEWjje4yGiH-78r6AUehs",
+  authDomain:"war-of-the-kingdoms-8f93c.firebaseapp.com",
+  projectId:"war-of-the-kingdoms-8f93c",
+  storageBucket:"war-of-the-kingdoms-8f93c.firebasestorage.app",
+  messagingSenderId:"864050444324",
+  appId:"1:864050444324:web:0f68a80f018897124880b1"
+});
+const auth=firebase.auth(),db=firebase.firestore();
+const COLORS=['#e5484d','#3b82f6','#a855f7','#ec4899','#f97316','#14b8a6','#84cc16','#eab308'];
+let uid,me,tiles={},sel=null,unsub=[],newName='',busy=false,loaded=false;
+
+const center=i=>{const r=Math.floor(i/10),c=i%10;return r>=4&&r<=5&&c>=4&&c<=5};
+const tile=i=>tiles[i]||{owner:null,troops:center(i)?40:8};
+const myLands=()=>Object.keys(tiles).filter(i=>tiles[i].owner===uid).map(Number);
+const rate=()=>10+me.mine*8+myLands().reduce((s,i)=>s+(center(i)?10:2),0);
+const cap=p=>100+p.barracks*60;
+const power=p=>1+(p.forge-1)*.15;
+const cost=(k,p)=>({mine:80,barracks:100,forge:150}[k]*p[k]*p[k]);
+function near(i){
+  const r=Math.floor(i/10),c=i%10;
+  return[[r-1,c],[r+1,c],[r,c-1],[r,c+1]].filter(([a,b])=>a>=0&&a<10&&b>=0&&b<10).map(([a,b])=>a*10+b);
+}
+// الذهب المتراكم منذ آخر تحصيل، بحد أقصى 8 ساعات
+function settle(p){
+  const now=Date.now(),g=Math.floor(Math.min(480,(now-p.last)/60000)*rate());
+  if(g>0){p.gold+=g;p.last=now}
+  return p;
+}
+function toast(t){const e=$('toast');e.textContent=t;e.classList.remove('hide');clearTimeout(e.t);e.t=setTimeout(()=>e.classList.add('hide'),2800)}
+function fail(e){
+  const c=e.code||'';
+  toast(c.includes('permission')?'قواعد Firestore لم تُنشر بعد':c.includes('operation-not-allowed')?'فعّل Email/Password في Firebase':c.includes('email-already')?'البريد مستخدم، اضغط دخول':c.includes('weak')?'كلمة المرور قصيرة':c.includes('invalid')||c.includes('wrong')||c.includes('not-found')?'تأكد من البريد وكلمة المرور':'خطأ: '+(c||e.message));
+}
+
+$('login').onclick=()=>auth.signInWithEmailAndPassword($('email').value.trim(),$('pass').value).catch(fail);
+$('signup').onclick=()=>{
+  newName=$('name').value.trim();
+  if(newName.length<2)return toast('اكتب اسم مملكتك أولاً');
+  auth.createUserWithEmailAndPassword($('email').value.trim(),$('pass').value).catch(fail);
+};
+$('logout').onclick=()=>auth.signOut();
+
+auth.onAuthStateChanged(async u=>{
+  unsub.forEach(f=>f());unsub=[];me=null;tiles={};sel=null;loaded=false;
+  $('auth').classList.toggle('hide',!!u);$('game').classList.toggle('hide',!u);
+  if(!u)return;
+  uid=u.uid;
+  try{
+    const ref=db.doc('players/'+uid);
+    if(!(await ref.get()).exists)await ref.set({name:newName||'مملكة '+uid.slice(0,4),color:Math.floor(Math.random()*8),gold:150,army:30,mine:1,barracks:1,forge:1,last:Date.now()});
+    unsub.push(ref.onSnapshot(s=>{me=s.data();draw()},fail));
+    unsub.push(db.collection('tiles').onSnapshot(s=>{
+      s.docChanges().forEach(c=>{
+        const d=c.doc.data(),old=tiles[c.doc.id];
+        if(loaded&&old&&old.owner===uid&&d.owner!==uid)toast(`⚠️ ${d.name} احتل إحدى أراضيك!`);
+        tiles[c.doc.id]=d;
+      });
+      loaded=true;draw();
+    },fail));
+  }catch(e){fail(e)}
+});
+
+// كل عملية تتم داخل transaction حتى لا يتعارض لاعبان
+async function act(i,fn){
+  if(busy)return;busy=true;
+  try{
+    let note='';
+    await db.runTransaction(async tx=>{
+      const pRef=db.doc('players/'+uid),p=settle((await tx.get(pRef)).data());
+      let tRef,t;
+      if(i!==null){tRef=db.doc('tiles/'+i);const s=await tx.get(tRef);t=s.exists?s.data():tile(i)}
+      const out=fn(p,t)||{};note=out.note;
+      tx.set(pRef,p);
+      if(out.tile)tx.set(tRef,out.tile);
+    });
+    if(note)toast(note);
+  }catch(e){fail(e)}
+  busy=false;
+}
+const mineTile=(p,troops)=>({owner:uid,name:p.name,color:p.color,troops});
+function attack(i,share){
+  act(i,(p,t)=>{
+    const sent=Math.floor(p.army*share);
+    if(sent<1)return{note:'لا يوجد جيش، درّب جنوداً'};
+    p.army-=sent;
+    if(t.owner===uid)return{tile:mineTile(p,t.troops+sent),note:'تم تعزيز الدفاع 🛡️'};
+    const hit=sent*power(p);
+    if(hit>=t.troops)return{tile:mineTile(p,Math.max(1,Math.floor((hit-t.troops)/power(p)))),note:'🎉 احتللت الأرض!'};
+    const left=Math.max(1,t.troops-Math.floor(hit));
+    return{tile:t.owner?{...t,troops:left}:null,note:'خسرت الهجوم، أرسل جيشاً أكبر'};
+  });
+}
+const NAMES={mine:'⛏️ المنجم',barracks:'🏰 الثكنة',forge:'🗡️ الحدادة'};
+[['bMine','mine'],['bBarr','barracks'],['bForge','forge']].forEach(([id,k])=>$(id).onclick=()=>act(null,p=>{
+  const c=cost(k,p);
+  if(p.gold<c)return{note:'الذهب لا يكفي'};
+  p.gold-=c;p[k]++;return{note:'تم التطوير ⬆️'};
+}));
+$('train').onclick=()=>act(null,p=>{
+  const n=Math.min(10,cap(p)-p.army,Math.floor(p.gold/5));
+  if(n<1)return{note:p.army>=cap(p)?'الثكنة ممتلئة، طوّرها':'الذهب لا يكفي'};
+  p.gold-=n*5;p.army+=n;
+});
+// إعلان تجريبي: يستبدل بإعلان AdMob عند تحويلها لتطبيق
+$('ad').onclick=()=>{
+  $('ad').disabled=true;let n=5;
+  const t=setInterval(()=>{
+    toast('إعلان تجريبي.. '+n);
+    if(n--)return;
+    clearInterval(t);$('ad').disabled=false;
+    act(null,p=>{p.gold+=100;return{note:'+100 🪙'}});
+  },1000);
+};
+
+function draw(){
+  if(!me)return;
+  const view=settle({...me}),lands=myLands();
+  $('gold').textContent=view.gold;$('army').textContent=me.army+'/'+cap(me);
+  $('lands').textContent=lands.length;$('rate').textContent=rate();
+  [['bMine','mine'],['bBarr','barracks'],['bForge','forge']].forEach(([id,k])=>$(id).textContent=`${NAMES[k]} ${me[k]} · ${cost(k,me)}🪙`);
+  $('train').textContent='درّب 10 جنود (50🪙)';
+  $('map').replaceChildren(...Array.from({length:100},(_,i)=>{
+    const t=tile(i),b=document.createElement('button');
+    b.textContent=(center(i)&&!t.owner?'👑':'')||t.troops;
+    if(t.owner)b.style.background=COLORS[t.color%8];
+    if(t.owner===uid)b.classList.add('mine');
+    if(sel===i)b.classList.add('sel');
+    b.onclick=()=>{sel=i;draw()};
+    return b;
+  }));
+  panel(lands);board();
+}
+function panel(lands){
+  const p=$('panel'),say=t=>{const e=document.createElement('div');e.textContent=t;return e};
+  if(sel===null)return p.replaceChildren(say(lands.length?'اضغط أرضاً مجاورة لأرضك لمهاجمتها':'اختر أي أرض لتبدأ مملكتك'));
+  const t=tile(sel),own=t.owner===uid;
+  const ok=own||(lands.length?near(sel).some(n=>lands.includes(n)):true);
+  const head=say(`${own?'أرضك':t.owner?'أرض '+t.name:center(sel)?'👑 أرض ملكية':'أرض حرة'} — المدافعون: ${t.troops}`);
+  if(!ok)return p.replaceChildren(head,say('بعيدة، هاجم أرضاً مجاورة لأرضك'));
+  const row=document.createElement('div');row.className='row';
+  [[.5,'نصف الجيش'],[1,'كل الجيش']].forEach(([s,l])=>{
+    const b=document.createElement('button');b.className='gold';
+    b.textContent=(own?'🛡️ عزّز بـ':'⚔️ هاجم بـ')+l;b.onclick=()=>attack(sel,s);row.appendChild(b);
+  });
+  p.replaceChildren(head,row);
+}
+function board(){
+  const s={};
+  Object.values(tiles).forEach(t=>{if(t.owner){s[t.owner]=s[t.owner]||{n:t.name,c:t.color,k:0};s[t.owner].k++}});
+  $('board').replaceChildren(...Object.values(s).sort((a,b)=>b.k-a.k).slice(0,10).map(x=>{
+    const li=document.createElement('li');li.textContent=`${x.n} — ${x.k} أرض`;li.style.color=COLORS[x.c%8];return li;
+  }));
+}
+setInterval(()=>{if(me){$('gold').textContent=settle({...me}).gold}},5000);
+</script>
+</body>
+</html>
