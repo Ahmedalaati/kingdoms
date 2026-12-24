@@ -41,6 +41,15 @@ ol{padding-right:24px;background:#1f2a40;border-radius:14px;padding-block:8px;li
 #ctl{position:absolute;right:8px;top:8px;display:flex;flex-direction:column;gap:6px}
 #ctl button{width:40px;height:40px;padding:0;background:#111827cc;font-size:20px}
 .d3 #mapbox,#game:not(.d3) #three{display:none}
+#modal{position:fixed;inset:0;background:#000c;display:flex;align-items:center;justify-content:center;padding:14px;z-index:2}
+.box{background:#1f2a40;border-radius:18px;padding:16px;width:100%;max-width:400px;max-height:92vh;overflow:auto;display:flex;flex-direction:column;gap:9px;text-align:center}
+.field{display:flex;align-items:center;justify-content:space-between;direction:ltr;min-height:130px;background:linear-gradient(#5aa0d8 45%,#4d8a3d 45%);border-radius:14px;padding:8px}
+.side{display:flex;flex-wrap:wrap;width:40%;justify-content:center}.side i{font-style:normal;font-size:22px;animation:goL .4s ease-in-out 6 alternate}.side i.r{animation-name:goR;filter:hue-rotate(150deg)}
+@keyframes goL{to{transform:translateX(26px)}}@keyframes goR{to{transform:translateX(-26px)}}
+.clash{font-size:34px;animation:boom .4s infinite}
+.hp{height:10px;background:#0006;border-radius:5px;overflow:hidden}.hp i{display:block;height:100%;width:100%;background:#4be39a;transition:width 1.8s}.hp.foe i{background:#ff5a5a}
+.xp{height:8px;background:#263248;border-radius:4px;overflow:hidden}.xp i{display:block;height:100%;width:0;background:#4be39a}
+#map .foe{background:#b3202a!important}
 </style>
 </head>
 <body>
@@ -64,6 +73,8 @@ ol{padding-right:24px;background:#1f2a40;border-radius:14px;padding-block:8px;li
     <div>⏱️ بالدقيقة<b id="rate"></b></div>
   </div>
   <p class="center" id="info"></p>
+  <b class="center" id="lvl"></b><div class="xp"><i id="xp"></i></div>
+  <div class="row"><button id="bQ"></button><button id="bH"></button><button id="bF">👹 ابحث عن وحش</button></div>
   <button id="view"></button>
   <div id="three"><canvas id="gl"></canvas><canvas id="ov"></canvas><div id="ctl"><button id="zin">+</button><button id="zout">−</button><button id="rot">⟳</button></div></div>
   <div id="mapbox"><div id="map"></div></div>
@@ -83,6 +94,7 @@ ol{padding-right:24px;background:#1f2a40;border-radius:14px;padding-block:8px;li
   <button id="logout">تسجيل خروج</button>
 </section>
 </main>
+<div id="modal" class="hide"></div>
 <div id="toast" class="hide"></div>
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
@@ -182,7 +194,7 @@ $('signup').onclick=()=>{
 };
 $('logout').onclick=()=>auth.signOut();
 
-const fresh=old=>({name:old&&old.name||newName||'مملكة '+uid.slice(0,4),color:old?old.color:Math.floor(Math.random()*8),ally:old&&old.ally||'',
+const fresh=old=>({name:old&&old.name||newName||'مملكة '+uid.slice(0,4),color:old?old.color:Math.floor(Math.random()*8),ally:old&&old.ally||'',xp:old&&old.xp||0,sk:old&&old.sk||{atk:0,loot:0,train:0},
   season:SEASON,shield:Date.now()+12*HOUR,gold:150,inf:20,arc:10,cav:5,mine:1,barracks:1,forge:1,last:Date.now()});
 const tileRef=i=>db.doc('tiles/'+SEASON+'_'+i);
 const seasonTiles=s=>db.collection('tiles').where('season','==',s);
@@ -207,14 +219,14 @@ auth.onAuthStateChanged(async u=>{
       const left=EPOCH+(SEASON+1)*WEEK-Date.now(),sh=me.shield-Date.now();
       return`⏳ ينتهي الموسم بعد ${Math.floor(left/(24*HOUR))} يوم و${Math.floor(left/HOUR)%24} ساعة`+(sh>0?` · 🛡️ حمايتك ${Math.ceil(sh/HOUR)} ساعة`:'')+(champ?` · 🥇 بطل الموسم السابق: ${champ}`:'');
     };
-    unsub.push(ref.onSnapshot(s=>{me=s.data();draw()},fail));
+    unsub.push(ref.onSnapshot(s=>{me=norm(s.data());draw();ensureFoes()},fail));
     unsub.push(seasonTiles(SEASON).onSnapshot(s=>{
       s.docChanges().forEach(c=>{
         const d=c.doc.data(),i=+c.doc.id.split('_')[1],old=tiles[i];
         tiles[i]=d;
         if(loaded&&old&&old.owner===uid&&d.owner!==uid){toast(`⚠️ ${d.name} احتل إحدى أراضيك!`);effect(i,false)}
       });
-      loaded=true;draw();
+      loaded=true;draw();ensureFoes();
     },fail));
   }catch(e){fail(e)}
 });
@@ -226,7 +238,7 @@ async function act(i,fn){
   try{
     let out={};
     await db.runTransaction(async tx=>{
-      const pRef=db.doc('players/'+uid),p=settle((await tx.get(pRef)).data());
+      const pRef=db.doc('players/'+uid),p=norm(settle((await tx.get(pRef)).data()));
       let t;
       if(i!==null){const s=await tx.get(tileRef(i));t=s.exists?s.data():tile(i)}
       out=fn(p,t)||{};
@@ -236,7 +248,7 @@ async function act(i,fn){
       if(out.tile)tx.set(tileRef(i),out.tile);
     });
     if(out.note)toast(out.note);
-    if(out.win!==undefined)effect(i,out.win);
+    if(out.battle){const at=i??sel,win=out.win;showBattle(out.battle,()=>effect(at,win))}else if(out.win!==undefined)effect(i,out.win);
   }catch(e){fail(e)}
   busy=false;
 }
@@ -254,9 +266,11 @@ function attack(i,share){
       return{tile:{...t,...sum},note:friend?'أرسلت دعماً لحليفك 🤝':'تم تعزيز الدفاع 🛡️'};
     }
     const unshield=!!t.owner;if(unshield)p.shield=0;
-    const r=battle(sent,t,power(p),LAND[land(i)].def);
-    if(r.win)return{tile:mine(r.left),unshield,win:true,note:'🎉 احتللت الأرض!'};
-    return{tile:t.owner&&total(r.left)<total(t)?{...t,...r.left}:null,unshield,win:false,note:'خسرت الهجوم، غيّر نوع الجنود أو زد العدد'};
+    const r=battle(sent,t,power(p)*(1+.08*p.sk.atk),LAND[land(i)].def),xp=r.win?20:5;
+    p.xp+=xp;if(r.win)p.q.win++;
+    const report={sent,def:{inf:t.inf,arc:t.arc,cav:t.cav},win:r.win,loot:0,xp,left:r.left,enemy:t.owner?t.name:'حامية الأرض'};
+    if(r.win)return{tile:mine(r.left),battle:report,unshield,win:true,note:'🎉 احتللت الأرض!'};
+    return{tile:t.owner&&total(r.left)<total(t)?{...t,...r.left}:null,unshield,battle:report,win:false,note:'خسرت الهجوم، غيّر نوع الجنود أو زد العدد'};
   });
 }
 const NAMES={mine:'⛏️ المنجم',barracks:'🏰 الثكنة',forge:'🗡️ الحدادة'};
@@ -266,9 +280,9 @@ const NAMES={mine:'⛏️ المنجم',barracks:'🏰 الثكنة',forge:'🗡
   p.gold-=c;p[k]++;sound([523,784]);return{note:'تم التطوير ⬆️'};
 }));
 [['tInf','inf'],['tArc','arc'],['tCav','cav']].forEach(([id,k])=>$(id).onclick=()=>act(null,p=>{
-  const n=Math.min(10,cap(p)-total(p),Math.floor(p.gold/UNITS[k].cost));
+  const n=Math.min(10,cap(p)-total(p),Math.floor(p.gold/unitCost(p,k)));
   if(n<1)return{note:total(p)>=cap(p)?'الثكنة ممتلئة، طوّرها':'الذهب لا يكفي'};
-  p.gold-=n*UNITS[k].cost;p[k]+=n;sound([330]);
+  p.gold-=n*unitCost(p,k);p[k]+=n;p.q.train+=n;sound([330]);
 }));
 $('join').onclick=async()=>{
   const name=me.ally?'':$('allyName').value.trim();
@@ -299,11 +313,11 @@ $('ad').onclick=()=>{
 const units=o=>KEYS.map(k=>UNITS[k].i+(o[k]||0)).join(' ');
 function draw(){
   if(!me)return;
-  const view=settle({...me}),lands=myLands();
+  const view=settle({...me}),lands=myLands();rpgDraw();
   $('gold').textContent=view.gold;$('army').textContent=total(me)+'/'+cap(me);
   $('lands').textContent=lands.length;$('rate').textContent=rate();$('info').textContent=info();
   [['bMine','mine'],['bBarr','barracks'],['bForge','forge']].forEach(([id,k])=>$(id).textContent=`${NAMES[k]} ${me[k]} · ${cost(k,me)}🪙`);
-  [['tInf','inf'],['tArc','arc'],['tCav','cav']].forEach(([id,k])=>$(id).textContent=`${UNITS[k].i} ${me[k]} · +10 (${UNITS[k].cost*10}🪙)`);
+  [['tInf','inf'],['tArc','arc'],['tCav','cav']].forEach(([id,k])=>$(id).textContent=`${UNITS[k].i} ${me[k]} · +10 (${unitCost(me,k)*10}🪙)`);
   $('join').textContent=me.ally?`غادر «${me.ally}»`:'انضم / أنشئ';
   $('mute').textContent=mute?'🔇 الصوت متوقف':'🔊 الصوت يعمل';
   $('map').replaceChildren(...Array.from({length:N},(_,i)=>{
@@ -314,11 +328,12 @@ function draw(){
     if(t.owner===uid)b.classList.add('mine');
     if(isAlly(me,t))b.classList.add('ally');
     if(sel===i)b.classList.add('sel');
+    const foe=me.foes.find(f=>f.i===i);if(foe){b.classList.add('foe');b.textContent=(foe.boss?'👿':'👹')+'\n'+total(foe)}
     b.onclick=()=>{sel=i;draw()};
     return b;
   }));
   if(!scrolled&&loaded){scrolled=true;$('map').children[lands[0]??90].scrollIntoView({block:'center',inline:'center'});window.scrollTo(0,0)}
-  panel(lands);R3&&d3&&R3.update();
+  panel(lands);foePanel();R3&&d3&&R3.update();
   list('board',ranking(Object.values(tiles),'owner'),x=>COLORS[x.c%8]);
   list('allies',ranking(Object.values(tiles),'ally'),()=>'#4be39a');
 }
@@ -335,6 +350,12 @@ function panel(lands){
     b.textContent=(own?'🛡️ عزّز بـ':friend?'🤝 ادعم بـ':'⚔️ هاجم بـ')+l;b.onclick=()=>attack(sel,s);row.appendChild(b);
   });
   p.replaceChildren(head,army,row);
+}
+function foePanel(){
+  const f=me.foes.find(x=>x.i===sel);if(!f)return;
+  const row=document.createElement('div');row.className='row';
+  [[.5,'بنصف الجيش'],[1,'بكل الجيش']].forEach(([s,l])=>{const b=el('button','👹 قاتل '+l,()=>foeFight(f.i,s));b.className='gold';row.appendChild(b)});
+  $('panel').prepend(el('div',`${f.boss?'👿 زعيم':'👹 وحش'} مستوى ${f.lv} — ${units(f)}`),row);
 }
 function list(id,rows,color){
   $(id).replaceChildren(...rows.slice(0,10).map(x=>{
@@ -414,6 +435,12 @@ const R3=(()=>{
   }
   function forge(x,y,z){box(x,y,z,.2,.12,.17,'#5a4a42');box(x+.07,y+.12,z-.04,.05,.14,.05,'#3a302b');box(x,y,z+.14,.07,.055,.04,'#2d3138');box(x,y+.055,z+.14,.11,.03,.045,'#4b515b');ball(x-.07,y+.04,z+.1,.025,'#ff6a1f')}
 
+  function monster(x,y,z,boss){
+    const s=boss?1.6:1.15,c=boss?'#7a1020':'#c0392b';
+    for(const d of[-.06,.06]){box(x+d*s,y,z,.06*s,.1*s,.07*s,c);box(x+d*2.6*s,y+.12*s,z,.045*s,.15*s,.05*s,c)}
+    box(x,y+.1*s,z,.2*s,.19*s,.13*s,c);ball(x,y+.36*s,z,.085*s,c);
+    for(const d of[-.055,.055]){cyl(x+d*s,y+.4*s,z,.028*s,0,.11*s,'#f1e3b5',5);ball(x+d*.6*s,y+.37*s,z+.075*s,.018*s,'#ffe100')}
+  }
   const pos=i=>[i%W-(W-1)/2,Math.floor(i/W)-(W-1)/2];
   const height=i=>({water:.04,plain:.16,forest:.18,city:.2,mount:.24,crown:.3}[land(i)]);
   function scene(){
@@ -440,6 +467,7 @@ const R3=(()=>{
       if(mineHere==='m')mine(x,y,z-.12,me.mine);
       if(mineHere==='f')forge(x,y,z-.2);
       if(col){flag(x+.34,y,z-.3,col);if(shielded(t))cyl(x+.34,y+.37,z-.3,.05,0,.08,'#7fe0ff',4)}
+      const foe=me.foes.find(f=>f.i===i);if(foe){monster(x+.08,y,z+.05,foe.boss);continue}
       // حتى ثلاثة مجسمات لكل نوع، وحراس محايدون باللون الرمادي
       KEYS.forEach((k,row)=>{
         const n=Math.min(mineHere?2:3,Math.ceil((t[k]||0)/(t.owner?8:20)));
@@ -532,7 +560,7 @@ const R3=(()=>{
   addEventListener('resize',redraw);
   return{
     focus,
-    update(){scene();if(!placed&&loaded){placed=true;focus(myLands()[0]??90)}redraw()},
+    update(){if(!me)return;scene();if(!placed&&loaded){placed=true;focus(myLands()[0]??90)}redraw()},
     attack(i,win){
       const from=near(i).find(j=>tiles[j]&&tiles[j].owner===uid)??i;
       anims.push({from,to:i,win,color:COLORS[me.color%8],t:performance.now()});focus(i);
@@ -540,6 +568,94 @@ const R3=(()=>{
     screen:i=>{const [x,z]=pos(i);matrix();return screen(x,height(i),z)}
   };
 })();
+// ===== المستوى والبطل والمهام والوحوش وشاشة المعركة =====
+const today=()=>new Date(Date.now()+3*HOUR).toISOString().slice(0,10);
+const QUESTS=[['win','⚔️ انتصر في 3 معارك',3,150,40],['train','🛡️ درّب 30 جندياً',30,120,30],['foe','👹 اقضِ على وحشين',2,200,60]];
+const SKILLS={atk:['⚔️ قوة الهجوم','+8% لكل نقطة'],loot:['💰 الغنائم','+15% ذهب من الوحوش'],train:['🎓 التدريب','−6% كلفة الجنود']};
+const levelOf=xp=>{let l=1,need=100;while(xp>=need){xp-=need;l++;need=100+(l-1)*60}return{l,xp,need}};
+const points=p=>levelOf(p.xp).l-1-p.sk.atk-p.sk.loot-p.sk.train;
+const unitCost=(p,k)=>Math.ceil(UNITS[k].cost*(1-.06*p.sk.train));
+function newFoe(p,taken){
+  const base=+(Object.keys(tiles).find(i=>tiles[i].owner===uid)??90),br=Math.floor(base/W),bc=base%W;
+  const spots=[...Array(N).keys()].filter(i=>!['water','crown'].includes(land(i))&&!taken.includes(i)&&Math.abs(Math.floor(i/W)-br)<=3&&Math.abs(i%W-bc)<=3&&!(tiles[i]&&tiles[i].owner===uid));
+  const n=p.kills+taken.length,boss=n%5===4,lv=1+Math.floor(p.kills/2),size=(8+lv*10)*(boss?2:1);
+  return{i:spots[Math.floor(Math.random()*spots.length)]??0,lv,boss,inf:Math.ceil(size*.5),arc:Math.floor(size*.3),cav:Math.floor(size*.2)};
+}
+// يكمل بيانات اللاعبين القدامى ويجدد المهام كل يوم
+function norm(p){
+  p.xp=p.xp||0;p.kills=p.kills||0;p.sk={atk:0,loot:0,train:0,...p.sk};p.foes=p.foes||[];
+  if(p.day!==today()){p.day=today();p.q={win:0,train:0,foe:0};p.claimed=[]}
+  return p;
+}
+async function ensureFoes(){
+  if(!me||!loaded||busy||me.foes.length>=3)return;
+  await act(null,p=>{while(p.foes.length<3)p.foes.push(newFoe(p,p.foes.map(f=>f.i)))});
+}
+function foeFight(i,share){
+  act(null,p=>{
+    const f=p.foes.find(x=>x.i===i);if(!f)return;
+    const sent={};KEYS.forEach(k=>sent[k]=Math.floor(p[k]*share));
+    if(!total(sent))return{note:'لا يوجد جيش، درّب جنوداً'};
+    const def={inf:f.inf,arc:f.arc,cav:f.cav},r=battle(sent,def,power(p)*(1+.08*p.sk.atk),1);
+    KEYS.forEach(k=>p[k]-=sent[k]);
+    let loot=0,xp=8;
+    if(r.win){
+      KEYS.forEach(k=>p[k]+=r.left[k]);
+      loot=Math.round((40+f.lv*25)*(f.boss?3:1)*(1+.15*p.sk.loot));xp=(25+f.lv*10)*(f.boss?3:1);
+      p.gold+=loot;p.kills++;p.q.foe++;p.q.win++;p.foes=p.foes.filter(x=>x!==f);p.foes.push(newFoe(p,p.foes.map(x=>x.i)));
+    }else Object.assign(f,r.left);
+    p.xp+=xp;
+    return{win:r.win,battle:{sent,def,win:r.win,loot,xp,enemy:f.boss?'👿 زعيم الوحوش':'👹 وحش',left:r.left}};
+  });
+}
+function showBattle(b,done){
+  const m=$('modal'),icons=(o,flip)=>KEYS.flatMap(k=>Array(Math.min(6,Math.ceil((o[k]||0)/6))).fill(UNITS[k].i)).map((x,n)=>`<i class="${flip?'r':'l'}" style="animation-delay:${n*.05}s">${x}</i>`).join('');
+  m.innerHTML=`<div class="box"><h2>المعركة</h2><div class="field"><div class="side">${icons(b.sent)}</div><div class="clash">💥</div><div class="side">${icons(b.def,true)}</div></div>
+    <p>جيشك ${total(b.sent)} ضد ${b.enemy} ${total(b.def)}</p><div class="hp"><i id="hpA"></i></div><div class="hp foe"><i id="hpB"></i></div><div id="res"></div></div>`;
+  m.classList.remove('hide');
+  [0,1,2,3].forEach(n=>setTimeout(()=>{sound([180+n*40,120],'square');navigator.vibrate&&navigator.vibrate(30)},500+n*400));
+  setTimeout(()=>{$('hpA').style.width=(b.win?100*total(b.left)/total(b.sent):0)+'%';$('hpB').style.width=(b.win?0:100*total(b.left)/total(b.def))+'%'},400);
+  setTimeout(()=>{
+    sound(b.win?[523,659,784,1047]:[220,160],'triangle');
+    $('res').innerHTML=`<h2>${b.win?'🏆 انتصار!':'💀 هزيمة'}</h2><p>${b.loot?'+'+b.loot+' 🪙 · ':''}+${b.xp} خبرة</p>`;
+    const c=document.createElement('button');c.className='gold';c.textContent='متابعة';
+    c.onclick=()=>{m.classList.add('hide');done()};$('res').appendChild(c);
+  },2400);
+}
+function modal(title,rows){
+  const m=$('modal'),box=document.createElement('div');box.className='box';
+  const h=document.createElement('h2');h.textContent=title;box.append(h,...rows);
+  const c=document.createElement('button');c.textContent='إغلاق';c.onclick=()=>m.classList.add('hide');box.appendChild(c);
+  m.replaceChildren(box);m.classList.remove('hide');
+}
+const el=(tag,text,fn,off)=>{const e=document.createElement(tag);e.textContent=text;if(fn)e.onclick=fn;if(off)e.disabled=true;return e};
+function quests(){
+  modal('🎯 مهام اليوم',QUESTS.map(([k,name,goal,gold,xp])=>{
+    const got=me.claimed.includes(k),n=Math.min(goal,me.q[k]);
+    return el('button',`${name} (${n}/${goal}) — ${got?'✅ استلمت':gold+'🪙 + '+xp+' خبرة'}`,async()=>{
+      await act(null,p=>{if(p.claimed.includes(k)||p.q[k]<goal)return;p.claimed.push(k);p.gold+=gold;p.xp+=xp;return{note:`استلمت ${gold} 🪙`}});quests();
+    },got||n<goal);
+  }));
+}
+function hero(){
+  const L=levelOf(me.xp),free=points(me);
+  modal(`🦸 القائد — المستوى ${L.l}`,[el('p',`الخبرة ${L.xp}/${L.need} · نقاط المهارة: ${free} · وحوش مقتولة: ${me.kills}`),
+    ...Object.entries(SKILLS).map(([k,[n,d]])=>el('button',`${n} ${me.sk[k]}/5 — ${d}`,async()=>{
+      await act(null,p=>{if(points(p)<1||p.sk[k]>=5)return;p.sk[k]++;return{note:'تطورت مهارة القائد'}});hero();
+    },free<1||me.sk[k]>=5))]);
+}
+function rpgDraw(){
+  const L=levelOf(me.xp),ready=QUESTS.filter(([k,,g])=>me.q[k]>=g&&!me.claimed.includes(k)).length;
+  $('lvl').textContent=`🦸 المستوى ${L.l}`;$('xp').style.width=100*L.xp/L.need+'%';
+  $('bQ').textContent='🎯 المهام'+(ready?` (${ready} 🔴)`:'');$('bH').textContent='🦸 القائد'+(points(me)>0?' 🔴':'');
+}
+$('bQ').onclick=quests;$('bH').onclick=hero;
+let nextFoe=0;
+$('bF').onclick=()=>{
+  if(!me.foes.length)return ensureFoes();
+  sel=me.foes[nextFoe++%me.foes.length].i;draw();if(R3&&d3)R3.focus(sel);
+  ($('game').classList.contains('d3')?$('three'):$('map').children[sel]).scrollIntoView({block:'center',inline:'center',behavior:'smooth'});
+};
 view();
 </script>
 </body>
