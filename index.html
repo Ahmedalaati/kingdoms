@@ -35,6 +35,14 @@ ol{padding-right:24px;background:#1f2a40;border-radius:14px;padding-block:8px;li
 .shake{animation:shake .4s}
 @keyframes shake{25%{transform:translateX(-7px)}75%{transform:translateX(7px)}}
 .row button{font-size:14px;padding:10px 4px}
+.d3 #mapbox{background:linear-gradient(#1b2a4a,#0b3a5c);padding:0 6px}
+.d3 #map{transform:perspective(1100px) rotateX(42deg);transform-origin:50% 50%;transform-style:preserve-3d;gap:3px;padding:30px 0}
+.d3 #map button{transform-style:preserve-3d;transform:translateZ(var(--h,8px));box-shadow:0 var(--h,8px) 0 #0008,inset 0 2px 0 #fff4;overflow:visible}
+.d3 #map button span{display:block;transform:translateZ(10px) rotateX(-35deg);transform-origin:bottom;text-shadow:0 2px 3px #000;pointer-events:none}
+.d3 #map .water{transform:none;box-shadow:inset 0 4px 8px #0008}
+.d3 #map .sel{box-shadow:0 var(--h,8px) 0 #b37f00,0 0 14px #f5b301}
+.d3 #map .boom{animation:boom3 .6s}
+@keyframes boom3{40%{transform:translateZ(45px) rotate(12deg);background:#ff5a36}}
 </style>
 </head>
 <body>
@@ -58,6 +66,7 @@ ol{padding-right:24px;background:#1f2a40;border-radius:14px;padding-block:8px;li
     <div>⏱️ بالدقيقة<b id="rate"></b></div>
   </div>
   <p class="center" id="info"></p>
+  <button id="view"></button>
   <div id="mapbox"><div id="map"></div></div>
   <div id="panel"></div>
   <div class="row">
@@ -271,6 +280,10 @@ $('join').onclick=async()=>{
     $('allyName').value='';toast(name?'انضممت إلى '+name+' 🤝':'غادرت التحالف');
   }catch(e){fail(e)}
 };
+let d3=true;try{d3=localStorage.getItem('hk_3d')!=='0'}catch(e){}
+function view(){$('game').classList.toggle('d3',d3);$('view').textContent=d3?'🗺️ عرض مسطح':'🏔️ عرض ثلاثي الأبعاد'}
+$('view').onclick=()=>{d3=!d3;try{localStorage.setItem('hk_3d',d3?'1':'0')}catch(e){}view()};
+view();
 $('mute').onclick=()=>{mute=!mute;try{localStorage.setItem('hk_mute',mute?'1':'0')}catch(e){}draw()};
 // إعلان تجريبي: يستبدل بإعلان AdMob عند تحويلها لتطبيق
 $('ad').onclick=()=>{
@@ -296,7 +309,8 @@ function draw(){
   $('map').replaceChildren(...Array.from({length:N},(_,i)=>{
     const L=LAND[land(i)],t=tile(i),b=document.createElement('button');
     if(land(i)==='water'){b.className='water';b.textContent=L.i;return b}
-    b.textContent=(shielded(t)?'🛡️':L.i)+'\n'+total(t);
+    const label=document.createElement('span');label.textContent=(shielded(t)?'🛡️':L.i)+'\n'+total(t);b.appendChild(label);
+    b.style.setProperty('--h',({mount:18,crown:22,city:14,forest:11}[land(i)]||6)+'px');
     b.style.background=t.owner?COLORS[t.color%8]:L.bg;
     if(t.owner===uid)b.classList.add('mine');
     if(isAlly(me,t))b.classList.add('ally');
